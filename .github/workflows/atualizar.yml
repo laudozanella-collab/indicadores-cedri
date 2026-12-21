@@ -1,0 +1,35 @@
+name: Atualizar Indicadores ANEEL
+
+on:
+  schedule:
+    # Roda todo dia 10 de cada mês às 08:00 UTC (05:00 de Brasília)
+    - cron: '0 8 10 * *'
+  workflow_dispatch: # Permite rodar manualmente clicando em um botão
+
+permissions:
+  contents: write
+
+jobs:
+  atualizar:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Instalar dependências
+        run: pip install pandas requests
+
+      - name: Executar script ANEEL
+        run: python aneel_cedri.py
+
+      - name: Salvar arquivo JSON atualizado
+        run: |
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Action"
+          git add indicadores_cedri.json
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Atualiza indicadores ANEEL" && git push)
