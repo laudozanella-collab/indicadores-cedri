@@ -1,13 +1,24 @@
 import pandas as pd
 import requests
 
-CKAN_BASE = "https://aneel.gov.br"
+DOMINIO = "dadosabertos.aneel.gov.br"
+CKAN_BASE = f"https://{DOMINIO}/api/3/action"
 DATASET_ID = "indicadores-coletivos-de-continuidade-dec-e-fec"
 SIGLA_AGENTE = "CEDRI"
 
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "Accept": "application/json",
+}
+
 
 def obter_recursos(dataset_id):
-    resp = requests.get(f"{CKAN_BASE}/package_show", params={"id": dataset_id}, timeout=30)
+    resp = requests.get(
+        f"{CKAN_BASE}/package_show",
+        params={"id": dataset_id},
+        headers=HEADERS,
+        timeout=30,
+    )
     resp.raise_for_status()
     recursos = resp.json()["result"]["resources"]
 
@@ -25,7 +36,10 @@ def obter_recursos(dataset_id):
 
 def consultar_sql(sql_query):
     resp = requests.get(
-        f"{CKAN_BASE}/datastore_search_sql", params={"sql": sql_query}, timeout=60
+        f"{CKAN_BASE}/datastore_search_sql",
+        params={"sql": sql_query},
+        headers=HEADERS,
+        timeout=60,
     )
     if not resp.ok:
         print("Erro da API ANEEL:", resp.text)
@@ -89,4 +103,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
