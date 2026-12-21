@@ -4,7 +4,6 @@ import requests
 DOMINIO = "dadosabertos.aneel.gov.br"
 CKAN_BASE = f"https://{DOMINIO}/api/3/action"
 DATASET_ID = "indicadores-coletivos-de-continuidade-dec-e-fec"
-CNPJ_CEDRI = "50105865000190"
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
@@ -12,7 +11,7 @@ HEADERS = {
 }
 
 
-def obter_recursos_apurados(dataset_id):
+def obter_recursos(dataset_id):
     resp = requests.get(
         f"{CKAN_BASE}/package_show",
         params={"id": dataset_id},
@@ -22,16 +21,19 @@ def obter_recursos_apurados(dataset_id):
     resp.raise_for_status()
     recursos = resp.json()["result"]["resources"]
 
-    recursos_validos = []
+    print("Todos os recursos do dataset:")
     for r in recursos:
-        nome = r.get("name", "")
-        formato = r.get("format", "").upper()
-        if formato == "CSV" and "limite" not in nome.lower() and "dominio" not in nome.lower():
-            if any(str(ano) in nome for ano in range(2020, 2030)):
-                recursos_validos.append((nome, r["id"]))
+        print(f" - Nome: '{r.get('name')}' | Formato: '{r.get('format')}' | ID: {r.get('id')} | Datastore: {r.get('datastore_active')}")
 
-    print("Recursos encontrados:", [nome for nome, _ in recursos_validos])
-    return recursos_validos
+    # Seleciona todos os CSVs ativos no Datastore que não sejam de limite nem dicionário
+    recursos_apurados = []
+    for r in recursos:
+        nome = r.get("name", "").lower()
+        formato = r.get("format", "").upper()
+        if formato == "CSV" and "limite" not in nome and "dominio" not in nome and "dicion" not in nome:
+            recursos_apurados.append((r.get("name"), r["id"], r.get("url")))
+
+    return recursos_apurados
 
 
 def buscar_dados_recurso(resource_id, termo_busca):
@@ -51,7 +53,9 @@ def buscar_dados_recurso(resource_id, termo_busca):
             headers=HEADERS,
             timeout=60,
         )
-        resp.raise_for_status()
+        if not resp.ok:
+            print(f"Aviso Datastore ({resp.status_code}): {resp.text[:200]}")
+            break
         resultado = resp.json()["result"]
         lote = resultado.get("records", [])
         if not lote:
@@ -65,25 +69,23 @@ def buscar_dados_recurso(resource_id, termo_busca):
 
 
 def main():
-    recursos = obter_recursos_apurados(DATASET_ID)
+    recursos = obter_recursos(DATASET_ID)
     if not recursos:
         print("Nenhum recurso CSV encontrado.")
         return
 
     lista_dfs = []
-    for nome, res_id in recursos:
-        print(f"Consultando {nome}...")
-        # Busca pelo CNPJ sem pontuação
-        df_temp = buscar_dados_recurso(res_id, CNPJ_CEDRI)
-        if df_temp.empty:
-            # Fallback: busca por CEDRI caso o CNPJ esteja formatado
-            df_temp = buscar_dados_recurso(res_id, "CEDRI")
-        if not df_temp.empty:
-            print(f"  -> {len(df_temp)} registros retornados em {nome}. SigAgente: {df_temp['SigAgente'].unique().tolist()}")
-            lista_dfs.append(df_temp)
+    for nome, res_id, url in recursos:
+        print(f"Buscando CEDRI em: {nome}...")
+        df_temp = buscar_dados_recurso(res_id, "CEDRI")
+        if not df_temp.empty and "SigAgente" in df_temp.columns:
+            df_temp = df_temp[df_temp["SigAgente"].astype(str).str.upper().str.contains("CEDRI", na=False)]
+            if not df_temp.empty:
+                print(f"  -> Encontrados {len(df_temp)} registros! Siglas de agente: {df_temp['SigAgente'].unique().tolist()}")
+                lista_dfs.append(df_temp)
 
     if not lista_dfs:
-        print("Nenhum dado encontrado nem por CNPJ nem por CEDRI.")
+        print("Nenhum registro com SigAgente contendo CEDRI foi encontrado.")
         return
 
     df_ap = pd.concat(lista_dfs, ignore_index=True)
@@ -91,11 +93,13 @@ def main():
     df_ap["Valor"] = df_ap["VlrIndiceEnviado"].astype(str).str.replace(",", ".").astype(float)
     df_ap["Ano"] = df_ap["AnoIndice"].astype(int)
     df_ap["Mes"] = df_ap["NumPeriodoIndice"].astype(int)
+    df_ap = df_ap[df_ap["Ano"] >= 2020].copy()
+
     df_ap["Competencia"] = pd.to_datetime(
         df_ap["Ano"].astype(str) + "-" + df_ap["Mes"].astype(str).str.zfill(2) + "-01"
     )
 
-    print("Siglas encontradas:", df_ap["SigIndicador"].unique().tolist())
+    print("Indicadores encontrados:", df_ap["SigIndicador"].unique().tolist())
 
     df_ap = df_ap.drop_duplicates(subset=["IdeConjUndConsumidoras", "SigIndicador", "Competencia"])
     df_ap = df_ap.sort_values(["IdeConjUndConsumidoras", "SigIndicador", "Competencia"])
@@ -131,3 +135,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
