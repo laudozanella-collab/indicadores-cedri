@@ -1,0 +1,89 @@
+import pandas as pd
+import requests
+
+CKAN_BASE = "https://aneel.gov.br"
+DATASET_ID = "indicadores-coletivos-de-continuidade-dec-e-fec"
+SIGLA_AGENTE = "CEDRI"
+
+
+def obter_recursos(dataset_id):
+    resp = requests.get(f"{CKAN_BASE}/package_show", params={"id": dataset_id}, timeout=30)
+    resp.raise_for_status()
+    recursos = resp.json()["result"]["resources"]
+
+    id_apurado, id_limite = None, None
+    for r in recursos:
+        nome = r.get("name", "").lower()
+        formato = r.get("format", "").upper()
+        if "2020-2029" in nome and formato == "CSV":
+            id_apurado = r["id"]
+        elif "limite" in nome and formato == "CSV":
+            id_limite = r["id"]
+    return id_apurado, id_limite
+
+
+def consultar_sql(sql_query):
+    resp = requests.get(
+        f"{CKAN_BASE}/datastore_search_sql", params={"sql": sql_query}, timeout=60
+    )
+    resp.raise_for_status()
+    return pd.DataFrame(resp.json()["result"]["records"])
+
+
+def main():
+    id_apurado, id_limite = obter_recursos(DATASET_ID)
+
+    sql_ap = f"""
+        SELECT "SigAgente", "IdeConjUndConsumidoras", "DscConjUndConsumidoras",
+               "SigIndicador", "AnoIndice", "NumPeriodoIndice", "VlrIndiceEnviado"
+        FROM "{id_apurado}"
+        WHERE UPPER("SigAgente") LIKE '%{SIGLA_AGENTE}%' AND CAST("AnoIndice" AS INTEGER) >= 2020
+    """
+    df_ap = consultar_sql(sql_ap)
+
+    if df_ap.empty:
+        print("Nenhum dado encontrado para CEDRI.")
+        return
+
+    df_ap["Valor"] = df_ap["VlrIndiceEnviado"].str.replace(",", ".").astype(float)
+    df_ap["Ano"] = df_ap["AnoIndice"].astype(int)
+    df_ap["Mes"] = df_ap["NumPeriodoIndice"].astype(int)
+    df_ap["Competencia"] = pd.to_datetime(
+        df_ap["Ano"].astype(str) + "-" + df_ap["Mes"].astype(str).str.zfill(2) + "-01"
+    )
+
+    print("Siglas encontradas:", df_ap["SigIndicador"].unique().tolist())
+
+    df_ap = df_ap.sort_values(["IdeConjUndConsumidoras", "SigIndicador", "Competencia"])
+    df_ap["MediaMovel12M"] = (
+        df_ap.groupby(["IdeConjUndConsumidoras", "SigIndicador"])["Valor"]
+        .rolling(window=12, min_periods=12)
+        .sum()
+        .reset_index(level=[0, 1], drop=True)
+    )
+
+    limite_5_anos = df_ap["Competencia"].max() - pd.DateOffset(months=59)
+    df_5anos = df_ap[df_ap["Competencia"] >= limite_5_anos].copy()
+    df_5anos["Periodo"] = df_5anos["Competencia"].dt.strftime("%m/%Y")
+
+    # Exporta tabela completa (com e sem expurgo disponíveis na base)
+    tabela_final = (
+        df_5anos.pivot_table(
+            index=["DscConjUndConsumidoras", "Competencia", "Periodo"],
+            columns="SigIndicador",
+            values="MediaMovel12M",
+        )
+        .reset_index()
+        .sort_values(["DscConjUndConsumidoras", "Competencia"], ascending=[True, False])
+        .drop(columns=["Competencia"])
+        .round(2)
+    )
+
+    tabela_final.to_json(
+        "indicadores_cedri.json", orient="records", force_ascii=False, indent=2
+    )
+    print("Arquivo indicadores_cedri.json atualizado com sucesso!")
+
+
+if __name__ == "__main__":
+    main()
