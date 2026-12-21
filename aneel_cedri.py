@@ -19,6 +19,7 @@ def obter_recursos(dataset_id):
             id_apurado = r["id"]
         elif "limite" in nome and formato == "CSV":
             id_limite = r["id"]
+    print(f"Recursos encontrados -> Apurado: {id_apurado} | Limite: {id_limite}")
     return id_apurado, id_limite
 
 
@@ -26,6 +27,8 @@ def consultar_sql(sql_query):
     resp = requests.get(
         f"{CKAN_BASE}/datastore_search_sql", params={"sql": sql_query}, timeout=60
     )
+    if not resp.ok:
+        print("Erro da API ANEEL:", resp.text)
     resp.raise_for_status()
     return pd.DataFrame(resp.json()["result"]["records"])
 
@@ -66,7 +69,6 @@ def main():
     df_5anos = df_ap[df_ap["Competencia"] >= limite_5_anos].copy()
     df_5anos["Periodo"] = df_5anos["Competencia"].dt.strftime("%m/%Y")
 
-    # Exporta tabela completa (com e sem expurgo disponíveis na base)
     tabela_final = (
         df_5anos.pivot_table(
             index=["DscConjUndConsumidoras", "Competencia", "Periodo"],
@@ -87,3 +89,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
