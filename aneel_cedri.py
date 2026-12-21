@@ -12,7 +12,7 @@ HEADERS = {
 }
 
 
-def obter_recursos(dataset_id):
+def obter_recursos_apurados(dataset_id):
     resp = requests.get(
         f"{CKAN_BASE}/package_show",
         params={"id": dataset_id},
@@ -22,47 +22,71 @@ def obter_recursos(dataset_id):
     resp.raise_for_status()
     recursos = resp.json()["result"]["resources"]
 
-    id_apurado, id_limite = None, None
+    recursos_validos = []
     for r in recursos:
-        nome = r.get("name", "").lower()
+        nome = r.get("name", "")
         formato = r.get("format", "").upper()
-        if "2020-2029" in nome and formato == "CSV":
-            id_apurado = r["id"]
-        elif "limite" in nome and formato == "CSV":
-            id_limite = r["id"]
-    print(f"Recursos encontrados -> Apurado: {id_apurado} | Limite: {id_limite}")
-    return id_apurado, id_limite
+        # Pega todos os recursos CSV de apuração a partir de 2020 (ignora dicionário e limites)
+        if formato == "CSV" and "limite" not in nome.lower() and "dominio" not in nome.lower():
+            if any(str(ano) in nome for ano in range(2020, 2030)):
+                recursos_validos.append((nome, r["id"]))
+
+    print("Recursos encontrados:", [nome for nome, _ in recursos_validos])
+    return recursos_validos
 
 
-def consultar_sql(sql_query):
-    resp = requests.get(
-        f"{CKAN_BASE}/datastore_search_sql",
-        params={"sql": sql_query},
-        headers=HEADERS,
-        timeout=60,
-    )
-    if not resp.ok:
-        print("Erro da API ANEEL:", resp.text)
-    resp.raise_for_status()
-    return pd.DataFrame(resp.json()["result"]["records"])
+def buscar_dados_recurso(resource_id, sigla):
+    registros = []
+    offset = 0
+    limit = 5000
+
+    while True:
+        resp = requests.get(
+            f"{CKAN_BASE}/datastore_search",
+            params={
+                "resource_id": resource_id,
+                "q": sigla,
+                "limit": limit,
+                "offset": offset,
+            },
+            headers=HEADERS,
+            timeout=60,
+        )
+        resp.raise_for_status()
+        resultado = resp.json()["result"]
+        lote = resultado.get("records", [])
+        if not lote:
+            break
+        registros.extend(lote)
+        if len(lote) < limit:
+            break
+        offset += limit
+
+    return pd.DataFrame(registros)
 
 
 def main():
-    id_apurado, id_limite = obter_recursos(DATASET_ID)
+    recursos = obter_recursos_apurados(DATASET_ID)
+    if not recursos:
+        print("Nenhum recurso CSV encontrado.")
+        return
 
-    sql_ap = f"""
-        SELECT "SigAgente", "IdeConjUndConsumidoras", "DscConjUndConsumidoras",
-               "SigIndicador", "AnoIndice", "NumPeriodoIndice", "VlrIndiceEnviado"
-        FROM "{id_apurado}"
-        WHERE UPPER("SigAgente") LIKE '%{SIGLA_AGENTE}%' AND CAST("AnoIndice" AS INTEGER) >= 2020
-    """
-    df_ap = consultar_sql(sql_ap)
+    lista_dfs = []
+    for nome, res_id in recursos:
+        print(f"Consultando {nome}...")
+        df_temp = buscar_dados_recurso(res_id, SIGLA_AGENTE)
+        if not df_temp.empty:
+            # Garante filtro exato na coluna SigAgente
+            df_temp = df_temp[df_temp["SigAgente"].str.upper().str.contains(SIGLA_AGENTE, na=False)]
+            lista_dfs.append(df_temp)
 
-    if df_ap.empty:
+    if not lista_dfs:
         print("Nenhum dado encontrado para CEDRI.")
         return
 
-    df_ap["Valor"] = df_ap["VlrIndiceEnviado"].str.replace(",", ".").astype(float)
+    df_ap = pd.concat(lista_dfs, ignore_index=True)
+
+    df_ap["Valor"] = df_ap["VlrIndiceEnviado"].astype(str).str.replace(",", ".").astype(float)
     df_ap["Ano"] = df_ap["AnoIndice"].astype(int)
     df_ap["Mes"] = df_ap["NumPeriodoIndice"].astype(int)
     df_ap["Competencia"] = pd.to_datetime(
@@ -71,7 +95,9 @@ def main():
 
     print("Siglas encontradas:", df_ap["SigIndicador"].unique().tolist())
 
+    df_ap = df_ap.drop_duplicates(subset=["IdeConjUndConsumidoras", "SigIndicador", "Competencia"])
     df_ap = df_ap.sort_values(["IdeConjUndConsumidoras", "SigIndicador", "Competencia"])
+
     df_ap["MediaMovel12M"] = (
         df_ap.groupby(["IdeConjUndConsumidoras", "SigIndicador"])["Valor"]
         .rolling(window=12, min_periods=12)
@@ -98,7 +124,7 @@ def main():
     tabela_final.to_json(
         "indicadores_cedri.json", orient="records", force_ascii=False, indent=2
     )
-    print("Arquivo indicadores_cedri.json atualizado com sucesso!")
+    print(f"Sucesso! {len(tabela_final)} linhas salvas em indicadores_cedri.json")
 
 
 if __name__ == "__main__":
