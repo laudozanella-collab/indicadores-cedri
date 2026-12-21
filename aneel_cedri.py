@@ -67,7 +67,6 @@ def main():
         if not df_temp.empty and "SigAgente" in df_temp.columns:
             df_temp = df_temp[df_temp["SigAgente"].astype(str).str.upper().str.contains("CEDRI", na=False)]
             if not df_temp.empty:
-                print(f"[{nome}] -> {len(df_temp)} linhas | Anos: {sorted(df_temp['AnoIndice'].unique().tolist())}")
                 lista_dfs.append(df_temp)
 
     if not lista_dfs:
@@ -76,13 +75,15 @@ def main():
 
     df_ap = pd.concat(lista_dfs, ignore_index=True)
 
+    # Preenche colunas vazias para o pivot_table não descartar as linhas
+    df_ap["IdeConjUndConsumidoras"] = df_ap["IdeConjUndConsumidoras"].fillna("0").astype(str)
+    df_ap["DscConjUndConsumidoras"] = df_ap["DscConjUndConsumidoras"].fillna("Conjunto Único / Geral").replace("", "Conjunto Único / Geral")
+
     df_ap["Valor"] = df_ap["VlrIndiceEnviado"].astype(str).str.replace(",", ".").astype(float)
     df_ap["Ano"] = df_ap["AnoIndice"].astype(int)
     df_ap["Mes"] = df_ap["NumPeriodoIndice"].astype(int)
 
-    # Filtra apenas meses válidos (1 a 12) e anos >= 2020
     df_ap = df_ap[(df_ap["Ano"] >= 2020) & (df_ap["Mes"].between(1, 12))].copy()
-
     df_ap["Competencia"] = pd.to_datetime(
         df_ap["Ano"].astype(str) + "-" + df_ap["Mes"].astype(str).str.zfill(2) + "-01"
     )
@@ -90,7 +91,6 @@ def main():
     df_ap = df_ap.drop_duplicates(subset=["IdeConjUndConsumidoras", "SigIndicador", "Competencia"])
     df_ap = df_ap.sort_values(["IdeConjUndConsumidoras", "SigIndicador", "Competencia"])
 
-    # Calcula acumulado móvel de 12 meses (usando min_periods=12 onde houver histórico completo)
     df_ap["MediaMovel12M"] = (
         df_ap.groupby(["IdeConjUndConsumidoras", "SigIndicador"])["Valor"]
         .rolling(window=12, min_periods=1)
